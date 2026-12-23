@@ -1,0 +1,22 @@
+name: philosophy-corpus-local
+
+# Dedicated local Neo4j for the full-text corpus (not the development database).
+# Ports are bound to the loopback interface. Set CORPUS_NEO4J_PASSWORD in the
+# shell session; do not commit it.
+services:
+  neo4j-corpus:
+    image: neo4j:5-community
+    container_name: philosophy-corpus-neo4j
+    restart: "no"
+    ports:
+      - "127.0.0.1:7475:7474"
+      - "127.0.0.1:7688:7687"
+    environment:
+      NEO4J_AUTH: "neo4j/${CORPUS_NEO4J_PASSWORD:?Set CORPUS_NEO4J_PASSWORD first}"
+    volumes:
+      - neo4j_corpus_data:/data
+      - neo4j_corpus_logs:/logs
+
+volumes:
+  neo4j_corpus_data:
+  neo4j_corpus_logs:
