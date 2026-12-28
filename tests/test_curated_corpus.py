@@ -15,7 +15,25 @@ def test_curated_corpus_validates_successfully() -> None:
 
     assert len(corpus["philosophers"]) == 5
     assert len(corpus["works"]) == 5
-    assert len(corpus["concepts"]) == 14
+    concept_ids = {concept.id for concept in corpus["concepts"]}
+    starter_concepts = {
+        "concept:docta-ignorantia",
+        "concept:coincidentia-oppositorum",
+        "concept:absolute",
+        "concept:being",
+        "concept:nothing",
+        "concept:becoming",
+        "concept:unknowable",
+        "concept:autonomy",
+        "concept:moral-law",
+        "concept:humanity",
+        "concept:end-in-itself",
+        "concept:liberty",
+        "concept:harm-principle",
+        "concept:individuality",
+    }
+    assert starter_concepts <= concept_ids
+    assert len(corpus["concepts"]) == 31
     assert len(corpus["sources"]) == 8
     assert len(corpus["passages"]) == 16
     assert len(corpus["relations"]) == 46

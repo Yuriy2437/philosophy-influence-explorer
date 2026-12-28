@@ -37,7 +37,24 @@ An `editorial_summary` is not a published translation, and must never be present
 - Modern translations are not copied into this repository unless their licence explicitly permits redistribution.
 - Online availability does not by itself establish a redistribution right.
 - Each passage must reference a `source_id` and a `license_status`.
-- The corpus does not currently include verbatim text from Semyon Frank's _Непостижимое_.
+- The Git-tracked starter corpus in `curated/` does not include verbatim text from Semyon Frank's _Непостижимое_. A separate local-only working corpus does (see below).
+
+## Local full-text working corpus (not tracked in Git)
+
+A dedicated local Neo4j instance (`docker-compose.corpus-local.yml`, container `philosophy-corpus-neo4j`) holds a full-text working corpus exported by `scripts/corpus/export_app_csv.py` from user-supplied OCR text layers. At the 2026-12-24 check it contained 1,387 passages: 830 for Cusanus (Russian translations of 1979 and 1980) and 550 for Frank (Russian edition of 1990).
+
+- Its sources are recorded as `rights_to_verify`; public distribution, cloud hosting, and processing by external providers are not established.
+- The text is not committed to this repository, is not loaded into cloud databases (including Neo4j Aura), and is not sent to external services.
+- The OCR text is `not_checked` and carries errors.
+- Statements in this README about the starter corpus apply to the files in `curated/`.
+
+## Concept and relation candidates
+
+Candidate concepts and candidate `DISCUSSES` relations for Cusanus and Frank, based on the local working corpus, are tracked in `corpus/discusses-candidates-cusanus-frank-2026-12-24.csv` and described in `../docs/concept-candidates-cusanus-frank.md`.
+
+- All of them have `review_status: candidate`.
+- Passage identifiers in the relation file refer to the local working corpus and do not exist in `curated/passages.csv`; therefore the file is not part of `curated/relations.csv` and is not validated against it.
+- Concept rows added to `curated/concepts.csv` as `candidate` are proposals and are not evidence of historical influence.
 
 ## Editorial review
 

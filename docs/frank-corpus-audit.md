@@ -189,3 +189,46 @@ permissions.
 
 No claim of worldwide public-domain status or a reusable source licence
 has been established.
+
+## Follow-up: local full-text working corpus, 2026-12-24
+
+Scope: read-only Cypher queries against the local Neo4j instance, and review of search output. No corpus data, application code, prompts, or evaluation results were changed.
+
+### Correction to the earlier boundary
+
+The findings above describe the Git-tracked starter corpus. The local working corpus is different: the same Neo4j instance holds full-text OCR passages from the 1990 volume. Passage counts by work (Cypher on `work_id STARTS WITH 'work:frank:'`):
+
+| Work                            | Language | Passages |
+| ------------------------------- | -------- | -------: |
+| `work:frank:nepostizhimoe`      | ru       |      380 |
+| `work:frank:nepostizhimoe`      | en       |        1 |
+| `work:frank:nepostizhimoe`      | de       |        1 |
+| `work:frank:krushenie-kumirov`  | ru       |       69 |
+| `work:frank:nietzsche-ethics`   | ru       |       55 |
+| `work:frank:ethics-of-nihilism` | ru       |       33 |
+| `work:frank:politics-and-ideas` | ru       |       11 |
+
+The 380 Russian passages of _Непостижимое_ are page-sized units (one PDF leaf each, about 2,400 characters) with `text_kind: primary_quote`, `acquisition_method: ocr`, `verification_status: not_checked`, `license_status: rights_to_verify`. The English and German records remain the project editorial summaries. A separate Neo4j Aura instance checked the same day holds only the three editorial records.
+
+### Explicit references to Cusanus in the Frank text
+
+These are textual citations by Frank. They do not establish a historical influence chain and must not be presented as one.
+
+| Passage             | Content (paraphrase)                                                                                       |
+| ------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `…:ru-1990:leaf292` | Chapter IV is titled _De docta ignorantia_                                                                 |
+| `…:ru-1990:leaf294` | Frank names Cusanus' _non aliud_                                                                           |
+| `…:ru-1990:leaf467` | Frank quotes the formula _attingitur inattingibile inattingibiliter_                                       |
+| `…:ru-1990:leaf512` | Frank retells Cusanus' "wall of opposites" and "paradise of coincidence" and rejects the label "pantheism" |
+| `…:ru-1990:leaf526` | Frank recalls Cusanus' statement on the unity of Creator and creation                                      |
+
+### Candidate relations
+
+Candidate `DISCUSSES` relations (117 rows, 59 passages, 21 concepts) were prepared in `data/corpus/discusses-candidates-cusanus-frank-2026-12-24.csv`. Confidence values are the reviewer's subjective ratings, not measurements. All rows have `review_status: candidate`, and graph expansion traverses only `reviewed` or `curated` edges, so they do not affect retrieval.
+
+### Remaining limits
+
+- Only the first part of some passages was read; the OCR text was not visually verified.
+- Cusanus is read in the 1979 and 1980 Russian translations; Latin originals are not in the corpus.
+- _Предмет знания_, _Душа человека_, _С нами Бог_ and _Реальность и человек_ are not in the corpus; concepts that depend on them (love, beauty, evil, freedom on the Frank side) have incomplete pairs.
+- The frequency-ranked and semantic-search candidates are retrieval leads. Relevance of each passage to a concept requires reading and, where needed, expert review.
