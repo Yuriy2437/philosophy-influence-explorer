@@ -1,0 +1,136 @@
+"""Read-only comparison: semantic search alone vs. semantic search plus graph context.
+
+For each query the script embeds the text with the local Ollama provider, runs
+SemanticGraphRetriever against the local corpus Neo4j, and writes identifiers and
+citations (no passage text) to a CSV. Nothing is written to the database.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+from pathlib import Path
+from urllib.parse import urlparse
+
+from philosophy_influence_explorer.config import Settings
+from philosophy_influence_explorer.embeddings.factory import (
+    create_embedding_provider,
+)
+from philosophy_influence_explorer.graph.neo4j_client import Neo4jClient
+from philosophy_influence_explorer.retrieval.graph_context_retriever import (
+    GraphContextRetriever,
+)
+from philosophy_influence_explorer.retrieval.passage_retriever import (
+    PassageRetriever,
+    PassageSearchFilters,
+)
+from philosophy_influence_explorer.retrieval.semantic_graph_retriever import (
+    SemanticGraphRetriever,
+)
+
+LOCAL_PORT = 7688
+QUERIES = (
+    "Совпадение противоположностей: Бог выше противоположностей",
+    "Не-иное: Бог как то, что не иное по отношению к чему-либо",
+    "Ученое незнание: знание о своем незнании",
+    "Как познать непостижимое как таковое",
+    "Ничто и небытие в Боге",
+    "Единство всего: все содержится в едином",
+    "Бог по ту сторону бытия, сверхсущее",
+    "Возможность-бытие: возможность и действительность в Боге",
+)
+FIELDS = (
+    "query", "kind", "rank", "passage_id", "citation_label", "score",
+    "concept_id", "seed_id", "language", "text_kind", "review_status",
+    "cross_author",
+)
+
+
+def author(passage_id: str) -> str:
+    return passage_id.split(":")[1]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--limit", type=int, default=5)
+    parser.add_argument("--graph-limit", type=int, default=30)
+    parser.add_argument("--language", default="ru")
+    args = parser.parse_args()
+
+    settings = Settings()
+    uri = urlparse(settings.neo4j_uri)
+    if uri.hostname not in {"localhost", "127.0.0.1"} or uri.port != LOCAL_PORT:
+        raise SystemExit(
+            f"Refusing to run: unexpected Neo4j URI {settings.neo4j_uri!r}."
+        )
+    ollama = urlparse(settings.ollama_base_url)
+    if settings.embedding_provider != "ollama" or ollama.hostname not in {
+        "localhost",
+        "127.0.0.1",
+    }:
+        raise SystemExit("Refusing to run: embeddings must come from local Ollama.")
+
+    filters = PassageSearchFilters(language=args.language)
+    client = Neo4jClient(settings)
+    rows: list[dict[str, object]] = []
+    try:
+        client.verify_connectivity()
+        retriever = SemanticGraphRetriever(
+            passage_retriever=PassageRetriever(
+                client=client, provider=create_embedding_provider(settings)
+            ),
+            graph_context_retriever=GraphContextRetriever(client=client),
+        )
+        for query in QUERIES:
+            result = retriever.retrieve(
+                query,
+                limit=args.limit,
+                graph_limit=args.graph_limit,
+                filters=filters,
+            )
+            semantic_ids = [p.id for p in result.semantic_passages]
+            for rank, p in enumerate(result.semantic_passages, 1):
+                rows.append({
+                    "query": query, "kind": "semantic", "rank": rank,
+                    "passage_id": p.id,
+                    "citation_label": getattr(p, "citation_label", ""),
+                    "score": round(getattr(p, "score", 0.0), 4),
+                    "language": getattr(p, "language", ""),
+                    "text_kind": getattr(p, "text_kind", ""),
+                    "review_status": getattr(p, "review_status", ""),
+                })
+            new_ids = set()
+            cross = 0
+            for rank, path in enumerate(result.graph_context, 1):
+                is_cross = author(path.seed_id) != author(path.passage.id)
+                cross += is_cross
+                if path.passage.id not in semantic_ids:
+                    new_ids.add(path.passage.id)
+                rows.append({
+                    "query": query, "kind": "graph", "rank": rank,
+                    "passage_id": path.passage.id,
+                    "citation_label": path.passage.citation_label,
+                    "concept_id": path.concept.id, "seed_id": path.seed_id,
+                    "language": path.passage.language,
+                    "text_kind": path.passage.text_kind,
+                    "review_status": path.passage.review_status,
+                    "cross_author": is_cross,
+                })
+            print(
+                f"{query[:50]!r}: semantic={len(semantic_ids)} "
+                f"graph_paths={len(result.graph_context)} "
+                f"new_passages={len(new_ids)} cross_author={cross}"
+            )
+    finally:
+        client.close()
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=FIELDS, restval="")
+        writer.writeheader()
+        writer.writerows(rows)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
