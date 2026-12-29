@@ -129,3 +129,102 @@ def test_write_commands_need_confirmation(loader, monkeypatch, capsys, command) 
     loader.main([command])
 
     assert "--yes" in json.loads(capsys.readouterr().out)["status"]
+
+
+def sheet_row(relation_id="relation:a:discusses:b", **overrides) -> dict[str, str]:
+    row = {
+        "relation_id": relation_id,
+        "decision": "",
+        "text_checked": "",
+        "comment": "",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_repository_review_sheet_matches_batch(loader) -> None:
+    relations = loader.load_records(loader.DEFAULT_RELATIONS, RelationRecord)
+    decisions = loader.read_decisions(loader.DEFAULT_DECISIONS)
+    batch_ids = {relation.id for relation in relations}
+
+    assert len(decisions) == 59
+    assert {row["relation_id"] for row in decisions} <= batch_ids
+    assert len({row["relation_id"] for row in decisions}) == len(decisions)
+
+
+def test_accept_requires_checked_text(loader) -> None:
+    relations = [make_relation()]
+
+    with pytest.raises(ValueError, match="text_checked"):
+        loader.validate_decisions([sheet_row(decision="accept")], relations)
+
+    counts = loader.validate_decisions(
+        [sheet_row(decision="accept", text_checked="yes")], relations
+    )
+    assert counts["accept"] == 1
+
+
+def test_reject_requires_comment(loader) -> None:
+    with pytest.raises(ValueError, match="comment"):
+        loader.validate_decisions([sheet_row(decision="reject")], [make_relation()])
+
+
+@pytest.mark.parametrize(
+    "row",
+    [sheet_row("relation:unknown"), sheet_row(decision="maybe")],
+)
+def test_bad_decision_rows_are_rejected(loader, row) -> None:
+    with pytest.raises(ValueError):
+        loader.validate_decisions([row], [make_relation()])
+
+
+def test_promotion_rows_use_requested_status(loader) -> None:
+    decisions = [
+        sheet_row("relation:1", decision="accept", text_checked="yes"),
+        sheet_row("relation:2", decision="reject", comment="no"),
+        sheet_row("relation:3", decision="needs_text"),
+        sheet_row("relation:4"),
+    ]
+
+    rows = loader.promotion_rows(decisions, "curated")
+
+    assert [(row["id"], row["status"]) for row in rows] == [
+        ("relation:1", "curated"),
+        ("relation:2", "rejected"),
+    ]
+
+
+@pytest.mark.parametrize("delimiter", [",", ";"])
+def test_read_decisions_handles_bom_and_delimiter(loader, tmp_path, delimiter) -> None:
+    path = tmp_path / "sheet.csv"
+    header = delimiter.join(["relation_id", "decision", "text_checked", "comment"])
+    line = delimiter.join(["relation:a", "accept", "yes", "ok"])
+    path.write_text(f"{header}\n{line}\n", encoding="utf-8-sig")
+
+    rows = loader.read_decisions(path)
+
+    assert rows == [
+        {"relation_id": "relation:a", "decision": "accept", "text_checked": "yes", "comment": "ok"}
+    ]
+
+
+def test_promote_without_yes_does_not_open_database(
+    loader, monkeypatch, capsys, tmp_path
+) -> None:
+    relations = loader.load_records(loader.DEFAULT_RELATIONS, RelationRecord)
+    path = tmp_path / "sheet.csv"
+    path.write_text(
+        f"relation_id,decision,text_checked,comment\n{relations[0].id},accept,yes,ok\n",
+        encoding="utf-8",
+    )
+
+    def fail():
+        raise AssertionError("database must not be opened")
+
+    monkeypatch.setattr(loader, "open_driver", fail)
+
+    loader.main(["promote", "--decisions", str(path), "--reviewer", "Tester"])
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["decisions"]["accept"] == 1
+    assert "--yes" in output["status"]
