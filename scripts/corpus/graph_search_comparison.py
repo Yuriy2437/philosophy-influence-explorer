@@ -41,7 +41,7 @@ QUERIES = (
 FIELDS = (
     "query", "kind", "rank", "passage_id", "citation_label", "score",
     "concept_id", "seed_id", "language", "text_kind", "review_status",
-    "cross_author",
+    "cross_author", "also_via",
 )
 
 
@@ -55,6 +55,11 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--graph-limit", type=int, default=30)
     parser.add_argument("--language", default="ru")
+    parser.add_argument(
+        "--verbatim-only",
+        action="store_true",
+        help="Exclude editorial and bibliographic texts from search and graph.",
+    )
     args = parser.parse_args()
 
     settings = Settings()
@@ -70,7 +75,10 @@ def main() -> int:
     }:
         raise SystemExit("Refusing to run: embeddings must come from local Ollama.")
 
-    filters = PassageSearchFilters(language=args.language)
+    filters = PassageSearchFilters(
+        language=args.language,
+        is_verbatim=True if args.verbatim_only else None,
+    )
     client = Neo4jClient(settings)
     rows: list[dict[str, object]] = []
     try:
@@ -115,6 +123,7 @@ def main() -> int:
                     "text_kind": path.passage.text_kind,
                     "review_status": path.passage.review_status,
                     "cross_author": is_cross,
+                    "also_via": ";".join(path.also_via_concepts),
                 })
             print(
                 f"{query[:50]!r}: semantic={len(semantic_ids)} "
