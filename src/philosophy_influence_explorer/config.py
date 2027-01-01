@@ -1,7 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -81,6 +81,22 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
     )
     embedding_batch_size: int = Field(default=4, ge=1, le=100)
+
+    concept_retrieval_mode: Literal["off", "lexical", "semantic"] = "off"
+    concept_aliases_path: str = "data/corpus/concept_aliases.csv"
+    concept_embedding_cache_path: str = ""
+    concept_min_semantic_score: float = Field(
+        default=0.55,
+        ge=0,
+        le=1,
+        allow_inf_nan=False,
+    )
+    concept_semantic_margin: float = Field(
+        default=0.05,
+        ge=0,
+        le=1,
+        allow_inf_nan=False,
+    )
 
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None

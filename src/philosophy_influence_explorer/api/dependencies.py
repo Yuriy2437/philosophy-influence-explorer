@@ -59,4 +59,5 @@ def get_semantic_graph_retriever(request: Request) -> SemanticGraphRetriever:
     return SemanticGraphRetriever(
         passage_retriever=passage_retriever,
         graph_context_retriever=GraphContextRetriever(client=client),
+        concept_retriever=getattr(request.app.state, "concept_retriever", None),
     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -25,6 +25,8 @@ from philosophy_influence_explorer.schemas.passages import (
 
 router = APIRouter(prefix="/query", tags=["query"])
 
+_CONCEPT_FIELDS = {"concept_path_count", "concept_matches", "concept_context"}
+
 
 class QueryRequest(BaseModel):
     """Validated retrieval-only query body."""
@@ -32,6 +34,8 @@ class QueryRequest(BaseModel):
     q: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=5, ge=1, le=20)
     graph_limit: int = Field(default=20, ge=1, le=20)
+    concept_limit: int = Field(default=2, ge=1, le=5)
+    concept_passage_limit: int = Field(default=5, ge=1, le=10)
     concept_family: str | None = None
     language: str | None = None
     is_verbatim: bool | None = None
@@ -80,15 +84,38 @@ class GraphPathResponse(BaseModel):
     passage: GraphPassageResponse
 
 
+class ConceptMatchResponse(BaseModel):
+    """A concept the query names, with the match score."""
+
+    concept: PassageConceptResponse
+    score: float
+    matched_stems: list[str]
+
+
+class ConceptPathResponse(BaseModel):
+    """A named concept and one passage linked to it by an accepted edge."""
+
+    concept: PassageConceptResponse
+    edge: GraphEdgeResponse
+    passage: GraphPassageResponse
+
+
 class QueryResponse(BaseModel):
-    """Keep semantic matches and graph paths separate."""
+    """Keep semantic matches and graph paths separate.
+
+    The concept fields are returned only when the application has a concept
+    retriever, so clients of a plain deployment see the same body as before.
+    """
 
     query: str
     mode: Literal["retrieval_only"] = "retrieval_only"
     semantic_count: int = Field(ge=0)
     graph_path_count: int = Field(ge=0)
+    concept_path_count: int = Field(default=0, ge=0)
     semantic_passages: list[PassageSearchResult]
     graph_context: list[GraphPathResponse]
+    concept_matches: list[ConceptMatchResponse] = Field(default_factory=list)
+    concept_context: list[ConceptPathResponse] = Field(default_factory=list)
 
 
 @router.post(
@@ -106,6 +133,7 @@ class QueryResponse(BaseModel):
 )
 def query_post(
     body: QueryRequest,
+    request: Request,
     retriever: Annotated[
         SemanticGraphRetriever,
         Depends(get_semantic_graph_retriever),
@@ -126,6 +154,17 @@ def query_post(
         is_verbatim=body.is_verbatim,
         is_editorial=body.is_editorial,
     )
+    include_concepts = (
+        getattr(request.app.state, "concept_retriever", None) is not None
+    )
+    concept_options: dict[str, int] = (
+        {
+            "concept_limit": body.concept_limit,
+            "concept_passage_limit": body.concept_passage_limit,
+        }
+        if include_concepts
+        else {}
+    )
 
     try:
         result = retriever.retrieve(
@@ -133,6 +172,7 @@ def query_post(
             limit=body.limit,
             graph_limit=body.graph_limit,
             filters=filters,
+            **concept_options,
         )
     except ValueError as error:
         raise HTTPException(
@@ -145,10 +185,28 @@ def query_post(
             detail="Query retrieval service is temporarily unavailable.",
         ) from error
 
+    concept_matches = (
+        [
+            ConceptMatchResponse.model_validate(asdict(match))
+            for match in result.concept_matches
+        ]
+        if include_concepts
+        else []
+    )
+    concept_context = (
+        [
+            ConceptPathResponse.model_validate(asdict(path))
+            for path in result.concept_context
+        ]
+        if include_concepts
+        else []
+    )
+
     payload = QueryResponse(
         query=normalized_query,
         semantic_count=len(result.semantic_passages),
         graph_path_count=len(result.graph_context),
+        concept_path_count=len(concept_context),
         semantic_passages=[
             PassageSearchResult.model_validate(asdict(passage))
             for passage in result.semantic_passages
@@ -157,9 +215,14 @@ def query_post(
             GraphPathResponse.model_validate(asdict(path))
             for path in result.graph_context
         ],
+        concept_matches=concept_matches,
+        concept_context=concept_context,
     )
 
     return JSONResponse(
-        content=payload.model_dump(mode="json"),
+        content=payload.model_dump(
+            mode="json",
+            exclude=None if include_concepts else _CONCEPT_FIELDS,
+        ),
         media_type="application/json; charset=utf-8",
     )
