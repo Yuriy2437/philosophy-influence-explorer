@@ -16,6 +16,10 @@ from philosophy_influence_explorer.embeddings.factory import (
     create_embedding_provider,
 )
 from philosophy_influence_explorer.graph.neo4j_client import Neo4jClient
+from philosophy_influence_explorer.retrieval.concept_retriever import (
+    ConceptRetriever,
+    load_aliases,
+)
 from philosophy_influence_explorer.retrieval.graph_context_retriever import (
     GraphContextRetriever,
 )
@@ -56,6 +60,16 @@ def main() -> int:
     parser.add_argument("--graph-limit", type=int, default=30)
     parser.add_argument("--language", default="ru")
     parser.add_argument(
+        "--concept-first",
+        action="store_true",
+        help="Also fetch passages of concepts named in the query.",
+    )
+    parser.add_argument(
+        "--aliases",
+        type=Path,
+        default=Path("data/corpus/concept_aliases.csv"),
+    )
+    parser.add_argument(
         "--verbatim-only",
         action="store_true",
         help="Exclude editorial and bibliographic texts from search and graph.",
@@ -88,6 +102,13 @@ def main() -> int:
                 client=client, provider=create_embedding_provider(settings)
             ),
             graph_context_retriever=GraphContextRetriever(client=client),
+        )
+        concept_retriever = (
+            ConceptRetriever(
+                client=client, aliases=load_aliases(args.aliases)
+            )
+            if args.concept_first
+            else None
         )
         for query in QUERIES:
             result = retriever.retrieve(
@@ -125,10 +146,36 @@ def main() -> int:
                     "cross_author": is_cross,
                     "also_via": ";".join(path.also_via_concepts),
                 })
+            concept_summary = ""
+            if concept_retriever is not None:
+                found = concept_retriever.retrieve(
+                    query, filters=filters, exclude_ids=semantic_ids
+                )
+                scores = {m.concept.id: m.score for m in found.matches}
+                graph_ids = {p.passage.id for p in result.graph_context}
+                new_vs_graph = 0
+                for rank, cpath in enumerate(found.paths, 1):
+                    new_vs_graph += cpath.passage.id not in graph_ids
+                    rows.append({
+                        "query": query, "kind": "concept", "rank": rank,
+                        "passage_id": cpath.passage.id,
+                        "citation_label": cpath.passage.citation_label,
+                        "score": scores[cpath.concept.id],
+                        "concept_id": cpath.concept.id,
+                        "language": cpath.passage.language,
+                        "text_kind": cpath.passage.text_kind,
+                        "review_status": cpath.passage.review_status,
+                    })
+                names = [m.concept.id.split(":", 1)[1] for m in found.matches]
+                concept_summary = (
+                    f" concepts={names} concept_paths={len(found.paths)} "
+                    f"concept_new_vs_graph={new_vs_graph}"
+                )
             print(
                 f"{query[:50]!r}: semantic={len(semantic_ids)} "
                 f"graph_paths={len(result.graph_context)} "
                 f"new_passages={len(new_ids)} cross_author={cross}"
+                f"{concept_summary}"
             )
     finally:
         client.close()

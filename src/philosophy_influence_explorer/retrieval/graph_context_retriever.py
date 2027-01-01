@@ -192,6 +192,9 @@ class GraphContextRetriever:
         returned once; further concepts that reach it are listed in
         also_via_concepts.
 
+        Seed passages are never returned as related passages: the caller
+        already has them.
+
         Filters constrain related passages and the shared concept.
         They do not re-filter seed passages supplied by the caller.
         Edge acceptance and passage review status are separate concerns:
@@ -236,6 +239,7 @@ class GraphContextRetriever:
           AND seed_edge.review_status IN $allowed_edge_statuses
           AND related_edge.review_status IN $allowed_edge_statuses
           AND related.id <> seed.id
+          AND NOT related.id IN $seed_ids
           AND (
               $language IS NULL
               OR related.language = $language

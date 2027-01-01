@@ -147,7 +147,7 @@ def test_repository_review_sheet_matches_batch(loader) -> None:
     decisions = loader.read_decisions(loader.DEFAULT_DECISIONS)
     batch_ids = {relation.id for relation in relations}
 
-    assert len(decisions) == 59
+    assert len(decisions) == 60
     assert {row["relation_id"] for row in decisions} <= batch_ids
     assert len({row["relation_id"] for row in decisions}) == len(decisions)
 

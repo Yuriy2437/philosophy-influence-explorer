@@ -402,3 +402,13 @@ def test_expand_query_groups_pool_by_author_group() -> None:
     query, _ = client.fake_session.calls[0]
     assert "AS is_cross" in query
     assert "WITH seed, concept, is_cross," in query
+
+
+def test_expand_query_never_returns_seed_passages() -> None:
+    client = FakeClient()
+
+    GraphContextRetriever(client=client).expand(["seed:a", "seed:b"])
+
+    query, parameters = client.fake_session.calls[0]
+    assert "AND NOT related.id IN $seed_ids" in query
+    assert parameters["seed_ids"] == ["seed:a", "seed:b"]
