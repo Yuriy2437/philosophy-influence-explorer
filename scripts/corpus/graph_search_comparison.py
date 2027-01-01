@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -53,6 +55,40 @@ def author(passage_id: str) -> str:
     return passage_id.split(":")[1]
 
 
+def _model_key(provider: object) -> dict[str, object]:
+    info = provider.model_info  # type: ignore[attr-defined]
+    return {
+        "provider": info.provider,
+        "model": info.model,
+        "dimensions": info.dimensions,
+    }
+
+
+def load_cache(path: Path | None, provider: object) -> dict[str, list[float]]:
+    """Read cached concept embeddings made by the same model, else empty."""
+    if path is None or not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("model") != _model_key(provider):
+        return {}
+    return {str(k): list(v) for k, v in data.get("vectors", {}).items()}
+
+
+def save_cache(
+    path: Path | None, provider: object, cache: dict[str, list[float]]
+) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"model": _model_key(provider), "vectors": cache},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -78,6 +114,30 @@ def main() -> int:
         "--concept-first",
         action="store_true",
         help="Also fetch passages of concepts named in the query.",
+    )
+    parser.add_argument(
+        "--concept-matcher",
+        choices=("lexical", "semantic"),
+        default="lexical",
+        help="Match concepts by word stems (lexical) or by embeddings (semantic).",
+    )
+    parser.add_argument(
+        "--concept-min-score",
+        type=float,
+        default=0.55,
+        help="Semantic matcher: minimum cosine similarity to keep a concept.",
+    )
+    parser.add_argument(
+        "--concept-margin",
+        type=float,
+        default=0.05,
+        help="Semantic matcher: keep concepts within this margin of the best.",
+    )
+    parser.add_argument(
+        "--concept-cache",
+        type=Path,
+        default=None,
+        help="JSON file that keeps concept text embeddings between runs.",
     )
     parser.add_argument(
         "--aliases",
@@ -125,19 +185,43 @@ def main() -> int:
     rows: list[dict[str, object]] = []
     try:
         client.verify_connectivity()
+        provider = create_embedding_provider(settings)
+        cache = load_cache(args.concept_cache, provider)
         retriever = SemanticGraphRetriever(
             passage_retriever=PassageRetriever(
-                client=client, provider=create_embedding_provider(settings)
+                client=client, provider=provider
             ),
             graph_context_retriever=GraphContextRetriever(client=client),
         )
         concept_retriever = (
             ConceptRetriever(
-                client=client, aliases=load_aliases(args.aliases)
+                client=client,
+                aliases=load_aliases(args.aliases),
+                provider=provider,
+                match_mode=args.concept_matcher,
+                min_semantic_score=args.concept_min_score,
+                semantic_margin=args.concept_margin,
+                embedding_batch_size=getattr(
+                    settings, "embedding_batch_size", 16
+                ),
+                embedding_cache=cache,
             )
             if args.concept_first
             else None
         )
+        if concept_retriever is not None and args.concept_matcher == "semantic":
+            print(
+                "Embedding concept texts (the first run can take minutes)...",
+                flush=True,
+            )
+            started = time.monotonic()
+            count = concept_retriever.prepare()
+            save_cache(args.concept_cache, provider, cache)
+            print(
+                f"Embedded {count} concept texts in "
+                f"{time.monotonic() - started:.1f} s",
+                flush=True,
+            )
         for query in queries:
             result = retriever.retrieve(
                 query,
@@ -203,6 +287,12 @@ def main() -> int:
                     f" concepts={names} concept_paths={len(found.paths)} "
                     f"concept_new_vs_graph={new_vs_graph}"
                 )
+                if args.concept_matcher == "semantic":
+                    top = [
+                        f"{m.concept.id.split(':', 1)[1]}:{m.score}"
+                        for m in concept_retriever.rank_concepts(query)
+                    ]
+                    concept_summary += f" top3={top}"
             print(
                 f"{query[:50]!r}: semantic={len(semantic_ids)} "
                 f"graph_paths={len(result.graph_context)} "

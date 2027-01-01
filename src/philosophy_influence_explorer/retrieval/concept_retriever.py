@@ -14,9 +14,10 @@ import csv
 import math
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from neo4j.exceptions import Neo4jError
 
@@ -165,6 +166,152 @@ def match_concepts(
     return kept[:limit]
 
 
+class ConceptEmbeddingProvider(Protocol):
+    """The part of an embedding provider used to match concepts by meaning."""
+
+    def embed_query(self, text: str) -> Sequence[float]:
+        """Embed one query."""
+
+    def embed_documents(
+        self, texts: Sequence[str]
+    ) -> Sequence[Sequence[float]]:
+        """Embed several short texts."""
+
+
+def concept_texts(
+    concept: PassageConcept,
+    aliases: Mapping[str, Sequence[str]] | None = None,
+) -> list[str]:
+    """Return the distinct labels and aliases that name a concept."""
+    candidates = [
+        concept.label_ru,
+        concept.label_en,
+        concept.canonical_label,
+        concept.label_de,
+        *(aliases or {}).get(concept.id, ()),
+    ]
+    seen: set[str] = set()
+    texts: list[str] = []
+    for candidate in candidates:
+        text = (candidate or "").strip()
+        key = text.lower()
+        if text and key not in seen:
+            seen.add(key)
+            texts.append(text)
+    return texts
+
+
+def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    norm = math.sqrt(sum(a * a for a in left)) * math.sqrt(
+        sum(b * b for b in right)
+    )
+    return dot / norm if norm else 0.0
+
+
+class SemanticConceptMatcher:
+    """Match a query to concepts by embedding similarity.
+
+    Every label and alias of every concept is embedded once. A concept scores
+    as the best cosine similarity between the query and any of its texts, and
+    matched_stems of a match holds that best text.
+    """
+
+    def __init__(
+        self,
+        provider: ConceptEmbeddingProvider,
+        concepts: Sequence[PassageConcept],
+        aliases: Mapping[str, Sequence[str]] | None = None,
+        *,
+        batch_size: int = 16,
+        cache: MutableMapping[str, Sequence[float]] | None = None,
+    ) -> None:
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1.")
+
+        entries = [
+            (concept, text)
+            for concept in concepts
+            for text in concept_texts(concept, aliases)
+        ]
+        if not entries:
+            raise ValueError("There are no concept labels to embed.")
+
+        store: MutableMapping[str, Sequence[float]] = (
+            cache if cache is not None else {}
+        )
+        missing = list(
+            dict.fromkeys(text for _, text in entries if text not in store)
+        )
+        for start in range(0, len(missing), batch_size):
+            batch = missing[start:start + batch_size]
+            batch_vectors = provider.embed_documents(batch)
+            if len(batch_vectors) != len(batch):
+                raise RuntimeError(
+                    "Embedding provider returned a different number of "
+                    "vectors than concept texts."
+                )
+            for text, vector in zip(batch, batch_vectors, strict=True):
+                store[text] = [float(x) for x in vector]
+        vectors = [store[text] for _, text in entries]
+
+        self._provider = provider
+        self._entries = [
+            (concept, text, tuple(float(x) for x in vector))
+            for (concept, text), vector in zip(entries, vectors, strict=True)
+        ]
+
+    @property
+    def text_count(self) -> int:
+        """Return how many concept texts were embedded."""
+        return len(self._entries)
+
+    def rank(self, query: str) -> list[ConceptMatch]:
+        """Score every concept against the query, best first."""
+        query_vector = tuple(
+            float(x) for x in self._provider.embed_query(query.strip())
+        )
+        best: dict[str, tuple[float, PassageConcept, str]] = {}
+        for concept, text, vector in self._entries:
+            score = _cosine(query_vector, vector)
+            current = best.get(concept.id)
+            if current is None or score > current[0]:
+                best[concept.id] = (score, concept, text)
+
+        ranked = [
+            ConceptMatch(
+                concept=concept,
+                score=round(score, 4),
+                matched_stems=(text,),
+            )
+            for score, concept, text in best.values()
+        ]
+        ranked.sort(key=lambda match: (-match.score, match.concept.id))
+        return ranked
+
+    def match(
+        self,
+        query: str,
+        *,
+        limit: int = 2,
+        min_score: float = 0.55,
+        margin: float = 0.05,
+    ) -> list[ConceptMatch]:
+        """Return the best concepts within margin of the top score."""
+        if limit < 1:
+            raise ValueError("limit must be at least 1.")
+
+        ranked = self.rank(query)
+        if not ranked:
+            return []
+        best = ranked[0].score
+        return [
+            match
+            for match in ranked
+            if match.score >= min_score and match.score >= best - margin
+        ][:limit]
+
+
 class ConceptRetriever:
     """Retrieve passages through concepts named in the query."""
 
@@ -173,9 +320,52 @@ class ConceptRetriever:
         *,
         client: Neo4jClient,
         aliases: Mapping[str, Sequence[str]] | None = None,
+        provider: ConceptEmbeddingProvider | None = None,
+        match_mode: str = "lexical",
+        min_semantic_score: float = 0.55,
+        semantic_margin: float = 0.05,
+        embedding_batch_size: int = 16,
+        embedding_cache: MutableMapping[str, Sequence[float]] | None = None,
     ) -> None:
+        if match_mode not in {"lexical", "semantic"}:
+            raise ValueError("match_mode must be 'lexical' or 'semantic'.")
+        if match_mode == "semantic" and provider is None:
+            raise ValueError("Semantic matching needs an embedding provider.")
+
         self._client = client
         self._aliases = aliases
+        self._provider = provider
+        self._match_mode = match_mode
+        self._min_semantic_score = min_semantic_score
+        self._semantic_margin = semantic_margin
+        self._embedding_batch_size = embedding_batch_size
+        self._embedding_cache = embedding_cache
+        self._matcher: SemanticConceptMatcher | None = None
+
+    def _semantic_matcher(self) -> SemanticConceptMatcher:
+        if self._matcher is None:
+            if self._provider is None:
+                raise ValueError("Semantic matching needs an embedding provider.")
+            self._matcher = SemanticConceptMatcher(
+                self._provider,
+                self.list_concepts(),
+                self._aliases,
+                batch_size=self._embedding_batch_size,
+                cache=self._embedding_cache,
+            )
+        return self._matcher
+
+    def prepare(self) -> int:
+        """Embed the concept texts now and return how many there are."""
+        if self._match_mode != "semantic":
+            return 0
+        return self._semantic_matcher().text_count
+
+    def rank_concepts(self, query_text: str, *, top: int = 3) -> list[ConceptMatch]:
+        """Return the best-scoring concepts by meaning, for calibration."""
+        if top < 1:
+            raise ValueError("top must be at least 1.")
+        return self._semantic_matcher().rank(query_text)[:top]
 
     def list_concepts(self) -> list[PassageConcept]:
         """Read every concept of the dataset with its labels."""
@@ -332,12 +522,20 @@ class ConceptRetriever:
         if not normalized_query:
             raise ValueError("query_text must not be blank.")
 
-        matches = match_concepts(
-            normalized_query,
-            self.list_concepts(),
-            self._aliases,
-            limit=concept_limit,
-        )
+        if self._match_mode == "semantic":
+            matches = self._semantic_matcher().match(
+                normalized_query,
+                limit=concept_limit,
+                min_score=self._min_semantic_score,
+                margin=self._semantic_margin,
+            )
+        else:
+            matches = match_concepts(
+                normalized_query,
+                self.list_concepts(),
+                self._aliases,
+                limit=concept_limit,
+            )
         if not matches:
             return ConceptContextResult(matches=(), paths=())
 
