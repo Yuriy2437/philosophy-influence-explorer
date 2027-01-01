@@ -60,6 +60,21 @@ def main() -> int:
     parser.add_argument("--graph-limit", type=int, default=30)
     parser.add_argument("--language", default="ru")
     parser.add_argument(
+        "--min-leaf-chars",
+        type=int,
+        default=100,
+        help=(
+            "Skip OCR page passages shorter than this many characters "
+            "(title pages, dedications); 0 disables the filter."
+        ),
+    )
+    parser.add_argument(
+        "--queries-file",
+        type=Path,
+        default=None,
+        help="UTF-8 file with one query per line; '#' lines are ignored.",
+    )
+    parser.add_argument(
         "--concept-first",
         action="store_true",
         help="Also fetch passages of concepts named in the query.",
@@ -89,9 +104,22 @@ def main() -> int:
     }:
         raise SystemExit("Refusing to run: embeddings must come from local Ollama.")
 
+    queries = QUERIES
+    if args.queries_file is not None:
+        queries = tuple(
+            line.strip()
+            for line in args.queries_file.read_text(
+                encoding="utf-8-sig"
+            ).splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        )
+        if not queries:
+            raise SystemExit("Refusing to run: the queries file is empty.")
+
     filters = PassageSearchFilters(
         language=args.language,
         is_verbatim=True if args.verbatim_only else None,
+        min_leaf_chars=args.min_leaf_chars,
     )
     client = Neo4jClient(settings)
     rows: list[dict[str, object]] = []
@@ -110,7 +138,7 @@ def main() -> int:
             if args.concept_first
             else None
         )
-        for query in QUERIES:
+        for query in queries:
             result = retriever.retrieve(
                 query,
                 limit=args.limit,
@@ -166,7 +194,11 @@ def main() -> int:
                         "text_kind": cpath.passage.text_kind,
                         "review_status": cpath.passage.review_status,
                     })
-                names = [m.concept.id.split(":", 1)[1] for m in found.matches]
+                names = [
+                    f"{m.concept.id.split(':', 1)[1]}:{m.score}"
+                    f"({'/'.join(m.matched_stems)})"
+                    for m in found.matches
+                ]
                 concept_summary = (
                     f" concepts={names} concept_paths={len(found.paths)} "
                     f"concept_new_vs_graph={new_vs_graph}"

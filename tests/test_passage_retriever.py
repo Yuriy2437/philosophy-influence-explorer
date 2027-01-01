@@ -179,6 +179,7 @@ def test_search_returns_passages_with_graph_concepts_and_filters() -> None:
         "is_verbatim": False,
         "is_editorial": True,
         "concept_family": "dialectic",
+        "min_leaf_chars": None,
         "limit": 2,
     }
 

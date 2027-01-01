@@ -26,20 +26,31 @@ class PassageConcept:
 
 @dataclass(frozen=True)
 class PassageSearchFilters:
-    """Optional graph and provenance filters for semantic passage retrieval."""
+    """Optional graph and provenance filters for semantic passage retrieval.
+
+    min_leaf_chars skips OCR page passages (ids containing ":leaf") whose
+    trimmed text is shorter than the limit. Such pages are title pages,
+    dedications and running heads, not argument. Passages that are not OCR
+    pages, such as short quotations, are never affected.
+    """
 
     concept_family: str | None = None
     language: str | None = None
     is_verbatim: bool | None = None
     is_editorial: bool | None = None
+    min_leaf_chars: int | None = None
 
     def normalized(self) -> PassageSearchFilters:
         """Return a copy with blank string filters normalized to None."""
+        if self.min_leaf_chars is not None and self.min_leaf_chars < 0:
+            raise ValueError("min_leaf_chars must not be negative.")
+
         return PassageSearchFilters(
             concept_family=_normalize_optional_text(self.concept_family),
             language=_normalize_optional_text(self.language),
             is_verbatim=self.is_verbatim,
             is_editorial=self.is_editorial,
+            min_leaf_chars=self.min_leaf_chars or None,
         )
 
 
@@ -136,6 +147,11 @@ class PassageRetriever:
               $is_editorial IS NULL
               OR node.is_editorial = $is_editorial
           )
+          AND (
+              $min_leaf_chars IS NULL
+              OR NOT node.id CONTAINS ':leaf'
+              OR size(trim(node.text)) >= $min_leaf_chars
+          )
         OPTIONAL MATCH (node)-[:DISCUSSES]->(concept:Concept {
             dataset: $dataset_id
         })
@@ -202,6 +218,7 @@ class PassageRetriever:
                     is_verbatim=normalized_filters.is_verbatim,
                     is_editorial=normalized_filters.is_editorial,
                     concept_family=normalized_filters.concept_family,
+                    min_leaf_chars=normalized_filters.min_leaf_chars,
                     limit=limit,
                 )
                 records = list(result)
