@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,6 +17,10 @@ from philosophy_influence_explorer.embeddings.factory import (
     create_embedding_provider,
 )
 from philosophy_influence_explorer.graph.neo4j_client import Neo4jClient
+from philosophy_influence_explorer.retrieval.concept_embedding_cache import (
+    load_cache,
+    save_cache,
+)
 from philosophy_influence_explorer.retrieval.concept_retriever import (
     ConceptRetriever,
     load_aliases,
@@ -53,40 +56,6 @@ FIELDS = (
 
 def author(passage_id: str) -> str:
     return passage_id.split(":")[1]
-
-
-def _model_key(provider: object) -> dict[str, object]:
-    info = provider.model_info  # type: ignore[attr-defined]
-    return {
-        "provider": info.provider,
-        "model": info.model,
-        "dimensions": info.dimensions,
-    }
-
-
-def load_cache(path: Path | None, provider: object) -> dict[str, list[float]]:
-    """Read cached concept embeddings made by the same model, else empty."""
-    if path is None or not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("model") != _model_key(provider):
-        return {}
-    return {str(k): list(v) for k, v in data.get("vectors", {}).items()}
-
-
-def save_cache(
-    path: Path | None, provider: object, cache: dict[str, list[float]]
-) -> None:
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {"model": _model_key(provider), "vectors": cache},
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
 
 
 def main() -> int:
