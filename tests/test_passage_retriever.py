@@ -163,7 +163,7 @@ def test_search_returns_passages_with_graph_concepts_and_filters() -> None:
     assert query.index("vector.similarity.cosine(") < query.index(
         "LIMIT $limit"
     )
-    assert "(node)-[:DISCUSSES]->(concept:Concept" in query
+    assert "(node)-[edge:DISCUSSES]->(concept:Concept" in query
     assert "$concept_family IS NULL" in query
     assert "node.language = $language" in query
     assert "node.is_verbatim = $is_verbatim" in query
@@ -180,6 +180,7 @@ def test_search_returns_passages_with_graph_concepts_and_filters() -> None:
         "is_editorial": True,
         "concept_family": "dialectic",
         "min_leaf_chars": None,
+        "allowed_edge_statuses": ["reviewed", "curated"],
         "limit": 2,
     }
 

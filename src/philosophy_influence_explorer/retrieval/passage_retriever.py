@@ -11,10 +11,16 @@ from philosophy_influence_explorer.graph.neo4j_client import Neo4jClient
 from philosophy_influence_explorer.retrieval.passage_indexer import DATASET_ID
 from philosophy_influence_explorer.time_budget import ExecutionBudget
 
+_ALLOWED_EDGE_STATUSES = ("reviewed", "curated")
+
 
 @dataclass(frozen=True)
 class PassageConcept:
-    """A curated Concept directly discussed by a retrieved Passage."""
+    """A Concept a retrieved Passage discusses through an accepted edge.
+
+    Only DISCUSSES edges with a reviewed or curated status count. Candidate
+    and rejected edges are neither listed nor matched by concept_family.
+    """
 
     id: str
     canonical_label: str
@@ -152,9 +158,10 @@ class PassageRetriever:
               OR NOT node.id CONTAINS ':leaf'
               OR size(trim(node.text)) >= $min_leaf_chars
           )
-        OPTIONAL MATCH (node)-[:DISCUSSES]->(concept:Concept {
+        OPTIONAL MATCH (node)-[edge:DISCUSSES]->(concept:Concept {
             dataset: $dataset_id
         })
+        WHERE edge.review_status IN $allowed_edge_statuses
         WITH node, collect(
             CASE
                 WHEN concept IS NULL THEN NULL
@@ -219,6 +226,7 @@ class PassageRetriever:
                     is_editorial=normalized_filters.is_editorial,
                     concept_family=normalized_filters.concept_family,
                     min_leaf_chars=normalized_filters.min_leaf_chars,
+                    allowed_edge_statuses=list(_ALLOWED_EDGE_STATUSES),
                     limit=limit,
                 )
                 records = list(result)
