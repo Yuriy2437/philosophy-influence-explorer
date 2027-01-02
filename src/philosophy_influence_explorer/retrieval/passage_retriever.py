@@ -209,6 +209,80 @@ class PassageRetriever:
         LIMIT $limit
         """
 
+        # Rank first when concept-family filtering is not required.
+        if normalized_filters.concept_family is None:
+            cypher = """
+        MATCH (node:Passage)
+        WHERE node.embedding IS NOT NULL
+          AND node.dataset = $dataset_id
+          AND node.embedding_provider = $provider
+          AND node.embedding_model = $model
+          AND node.embedding_dimensions = $dimensions
+          AND (
+              $language IS NULL
+              OR node.language = $language
+          )
+          AND (
+              $is_verbatim IS NULL
+              OR node.is_verbatim = $is_verbatim
+          )
+          AND (
+              $is_editorial IS NULL
+              OR node.is_editorial = $is_editorial
+          )
+          AND (
+              $min_leaf_chars IS NULL
+              OR NOT node.id CONTAINS ':leaf'
+              OR size(trim(node.text)) >= $min_leaf_chars
+          )
+        WITH node,
+             vector.similarity.cosine(
+                 node.embedding,
+                 $query_embedding
+             ) AS score
+        ORDER BY score DESC, node.id ASC
+        LIMIT $limit
+        OPTIONAL MATCH (node)-[edge:DISCUSSES]->(concept:Concept {
+            dataset: $dataset_id
+        })
+        WHERE edge.review_status IN $allowed_edge_statuses
+        WITH node, score, collect(
+            CASE
+                WHEN concept IS NULL THEN NULL
+                ELSE {
+                    id: concept.id,
+                    canonical_label: concept.canonical_label,
+                    concept_family: concept.concept_family,
+                    label_en: concept.label_en,
+                    label_ru: concept.label_ru,
+                    label_de: concept.label_de
+                }
+            END
+        ) AS collected_concepts
+        WITH node, score,
+             [concept IN collected_concepts WHERE concept IS NOT NULL]
+                 AS concepts
+        RETURN node.id AS id,
+               node.text AS text,
+               score AS score,
+               node.source_id AS source_id,
+               node.work_id AS work_id,
+               node.citation_label AS citation_label,
+               node.language AS language,
+               node.text_kind AS text_kind,
+               node.review_status AS review_status,
+               node.is_verbatim AS is_verbatim,
+               node.is_editorial AS is_editorial,
+               node.is_machine_generated AS is_machine_generated,
+               coalesce(node.acquisition_method, 'not_recorded') AS acquisition_method,
+               coalesce(node.prepared_by, 'not_recorded') AS prepared_by,
+               coalesce(node.verification_status, 'not_recorded') AS verification_status,
+               node.verification_reference AS verification_reference,
+               concepts AS concepts
+        ORDER BY score DESC, id ASC
+        LIMIT $limit
+        """
+
         if budget is not None:
             budget.check()
 
